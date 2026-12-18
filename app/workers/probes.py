@@ -4,12 +4,23 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import get_settings
 from app.database import SesionLocal
-from app.models import CambioRuta, Dispositivo, HopHost, HopSample, MuestraPing, Outage, ReglaAlerta
+from app.models import (
+    AggDia,
+    AggHora,
+    AggMin,
+    CambioRuta,
+    Dispositivo,
+    HopHost,
+    HopSample,
+    MuestraPing,
+    Outage,
+    ReglaAlerta,
+)
 from app.services.alertas import notificar
 from app.workers.chequeos import ejecutar_chequeo, host_para_tracert
 from app.workers.traceroute_windows import asociar_hostnames, traceroute_host
@@ -479,6 +490,24 @@ async def notificar_cambio() -> None:
 async def reiniciar_estado_device(device_id: str) -> None:
     """Resetea la supervisión en memoria de un dispositivo tras borrar su historial."""
     scheduler.reiniciar_estado(device_id)
+    await scheduler.notificar_cambio()
+
+
+async def reiniciar_todos_dispositivos() -> None:
+    """Reinicia la supervisión en memoria de todos los dispositivos y borra
+    todo el historial de monitoreo (muestras de ping, hops, cambios de ruta,
+    agregados y caídas) para empezar desde cero."""
+    for device_id in list(scheduler.estados.keys()):
+        scheduler.reiniciar_estado(device_id)
+    async with SesionLocal() as db:
+        await db.execute(delete(MuestraPing))
+        await db.execute(delete(HopSample))
+        await db.execute(delete(CambioRuta))
+        await db.execute(delete(AggMin))
+        await db.execute(delete(AggHora))
+        await db.execute(delete(AggDia))
+        await db.execute(delete(Outage))
+        await db.commit()
     await scheduler.notificar_cambio()
 
 

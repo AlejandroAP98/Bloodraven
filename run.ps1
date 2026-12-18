@@ -17,6 +17,9 @@ if (Test-Path (Join-Path $raiz ".env")) {
         if ($linea -match "^\s*PORT\s*=\s*(.+?)\s*$") { $puerto = $Matches[1].Trim('"') }
     }
 }
+# 0.0.0.0 es "escucha en todas las interfaces", no una direccion navegable:
+# para sondear y abrir la interfaz se usa localhost
+if ($host_srv -eq "0.0.0.0") { $host_srv = "127.0.0.1" }
 $enlace = "http://${host_srv}:${puerto}/"
 
 function Probar-Enlace {

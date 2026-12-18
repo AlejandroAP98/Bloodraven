@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from sqlalchemy import Index, Integer, String, text, DateTime, Boolean, Float, ForeignKey, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -36,6 +36,13 @@ class Dispositivo(Base):
         DateTime(timezone=True), nullable=True
     )
     activo: Mapped[bool] = mapped_column(Boolean, default=True)
+    # jerarquía: dispositivo padre (gateway/antena) por el que se accede a este.
+    # Si el padre está down, este dispositivo se considera "sin_acceso".
+    padre_id: Mapped[str | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("dispositivos.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     # topología general: lo marca el usuario; solo el grafo nuevo lo consulta
     en_topologia: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false")
@@ -43,6 +50,13 @@ class Dispositivo(Base):
     creado_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    padre: Mapped[Optional["Dispositivo"]] = relationship(
+        remote_side=[id],
+        back_populates="hijos",
+        foreign_keys=[padre_id],
+    )
+    hijos: Mapped[list["Dispositivo"]] = relationship(back_populates="padre")
 
     outages: Mapped[list["Outage"]] = relationship(
         back_populates="dispositivo",
@@ -288,6 +302,69 @@ class CredencialEquipo(Base):
     actualizado_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class Grupo(Base):
+    """Agrupamiento lógico de dispositivos (p. ej. «LAN oficina», «sitio
+    remoto»). Permite calcular un estado agregado y aplicar acciones en lote
+    sobre todos sus miembros."""
+
+    __tablename__ = "grupos"
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=gen_uuid()
+    )
+    nombre: Mapped[str] = mapped_column(String(100), unique=True)
+    descripcion: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tipo: Mapped[str] = mapped_column(
+        String(20), server_default=text("'manual'"), default="manual"
+    )  # manual | lan_dinamica | hibrido
+    cidr: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    regla_estado: Mapped[str] = mapped_column(
+        String(20),
+        server_default=text("'cualquiera_down'"),
+        default="cualquiera_down",
+    )  # cualquiera_down | todos_down | porcentaje
+    umbral_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    activo: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true")
+    )
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    miembros: Mapped[list["GrupoDispositivo"]] = relationship(
+        back_populates="grupo",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class GrupoDispositivo(Base):
+    """Asociación muchos-a-muchos entre Grupo y Dispositivo."""
+
+    __tablename__ = "grupo_dispositivos"
+    __table_args__ = (
+        Index("idx_grupo_disp_device", "device_id"),
+    )
+
+    grupo_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("grupos.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    device_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("dispositivos.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    agregado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    agregado_por: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    grupo: Mapped["Grupo"] = relationship(back_populates="miembros")
+    dispositivo: Mapped["Dispositivo"] = relationship()
 
 
 class AccionLog(Base):

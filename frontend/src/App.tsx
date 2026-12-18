@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import { api } from "./api";
 import type { DispOut, Disp24h, Estado, Regla } from "./api";
@@ -9,6 +9,7 @@ import { Comparativa } from "./Comparativa";
 import { Descubrimiento } from "./Descubrimiento";
 import { EquiposRed } from "./EquiposRed";
 import { Topologia } from "./Topologia";
+import Grupos from "./Grupos";
 import { PruebaRapida } from "./PruebaRapida";
 import { Modulos, type Vista } from "./Modulos";
 
@@ -18,6 +19,11 @@ const LED: Record<string, string> = {
   down: "bg-crit animate-pulse shadow-[0_0_6px] shadow-crit/80",
 };
 const BORDE: Record<string, string> = { ok: "border-l-ok", degradado: "border-l-warn", down: "border-l-crit" };
+const ESTILO_GRUPO = {
+  ok: "border-l-ok bg-ok/5 hover:bg-ok/10",
+  warn: "border-l-warn bg-warn/5 hover:bg-warn/10",
+  crit: "border-l-crit bg-crit/5 hover:bg-crit/10",
+};
 const BADGE: Record<string, string> = {
   ok: "border-ok/40 text-ok",
   degradado: "border-warn/40 text-warn",
@@ -84,6 +90,9 @@ export default function App() {
   }>({ abierto: false, inicial: null, prefill: null });
   const [disp24, setDisp24] = useState<Record<string, Disp24h>>({});
   const [error, setError] = useState("");
+  const [mensaje, setMensaje] = useState("");
+  const [gruposAbiertos, setGruposAbiertos] = useState<Record<string, boolean>>({});
+  const [filtroVista, setFiltroVista] = useState<"todos" | "grupos" | "individuales">("todos");
   // pestaña dedicada de prueba rápida (?prueba=<host>), independiente del detalle ?d=
   const [selPrueba, setSelPrueba] = useState<string | null>(null);
 
@@ -171,13 +180,122 @@ export default function App() {
   };
 
   const eliminarActual = async () => {
-    if (sel && confirm("¿Eliminar dispositivo y todo su histórico?")) {
+    if (sel && confirm("¿Eliminar dispositivo todo su histórico?")) {
       await api.eliminar(sel);
       setSel(null);
     }
   };
 
+  const reiniciarTodos = async () => {
+    if (!confirm("¿Reiniciar la supervisión de todos los dispositivos y cerrar las caídas abiertas?")) {
+      return;
+    }
+    try {
+      const ok = await api.reiniciarMonitoreos();
+      if (ok) {
+        setMensaje("Monitoreo reiniciado: historial borrado, estados limpiados y caídas abiertas cerradas.");
+        setTimeout(() => setMensaje(""), 5000);
+        // refrescar estados, dispositivos y limpiar disponibilidad 24h para que
+        // no queden residuos de caídas o gráfica del historial borrado
+        const [e, d] = await Promise.all([api.estado(), api.dispositivos()]);
+        setEstados(e.dispositivos);
+        setDispositivos(d);
+        setDisp24({});
+        setSel(null);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const toggleGrupo = (grupoId: string) => {
+    setGruposAbiertos((prev) => ({ ...prev, [grupoId]: !prev[grupoId] }));
+  };
+
+  const GRID_COLS = "grid-cols-[3.5rem_minmax(0,1fr)_12rem_5.5rem_6rem_9rem]";
+
+  const renderFilaDispositivo = (d: DispOut, i: number) => {
+    const e = estados.find((x) => x.device_id === d.id);
+    const est = e?.estado ?? "ok";
+    return (
+      <button
+        key={d.id}
+        onClick={() => setSel(d.id)}
+        className={`grid w-full ${GRID_COLS} items-center gap-x-3 border-l-2 px-4 py-3 text-left transition-colors ${BORDE[est]} hover:bg-panel2 ${
+          i % 2 ? "bg-panel2/40" : ""
+        }`}
+      >
+        <span className="font-mono text-xs text-dim">N-{String(i + 1).padStart(2, "0")}</span>
+        <span className="flex min-w-0 items-baseline gap-3">
+          <span className="truncate font-medium text-fg">{d.nombre}</span>
+          <span className="flex shrink-0 items-center gap-1.5 font-mono text-xs text-mut">
+            {d.host}
+            <BotonCopiar texto={d.host} />
+          </span>
+        </span>
+        <span
+          title={d.grupo_nombre ?? "sin grupo"}
+          className={`min-w-0 truncate whitespace-nowrap font-mono text-xs ${d.grupo_nombre ? "text-fg" : "text-dim"}`}
+        >
+          {d.grupo_nombre ?? "sin grupo"}
+        </span>
+        <span className="text-right font-mono text-sm text-fg">
+          {e?.ultimo_rtt_ms != null ? `${e.ultimo_rtt_ms.toFixed(0)}ms` : "—"}
+        </span>
+        <span className={`text-right font-mono text-sm ${colDispo(disp24[d.id]?.disponibilidad_pct)}`}>
+          {disp24[d.id]?.disponibilidad_pct != null ? (
+            <>
+              {disp24[d.id].disponibilidad_pct!.toFixed(1)}%
+              <span className={disp24[d.id].caidas_n ? "text-crit" : "text-dim"}>
+                {" "}· {disp24[d.id].caidas_n}
+              </span>
+            </>
+          ) : (
+            "—"
+          )}
+        </span>
+        <span className="flex items-center justify-end gap-3">
+          <span className={`h-2 w-2 ${LED[est]}`} />
+          <span className={`w-24 border px-2 py-0.5 text-right font-mono text-[10px] font-medium tracking-[0.12em] ${BADGE[est]}`}>
+            {ESTADO_TXT[est]}
+          </span>
+        </span>
+      </button>
+    );
+  };
+
   const n = dispositivos.length;
+  const dispositivosSinGrupo = dispositivos.filter((d) => !d.grupo_id);
+  const gruposMap = new Map<string, { grupoId: string; grupoNombre: string; miembros: DispOut[] }>();
+  dispositivos.filter((d) => d.grupo_id).forEach((d) => {
+    const key = d.grupo_id!;
+    if (!gruposMap.has(key)) {
+      gruposMap.set(key, { grupoId: key, grupoNombre: d.grupo_nombre ?? "sin nombre", miembros: [] });
+    }
+    gruposMap.get(key)!.miembros.push(d);
+  });
+  const gruposDispositivos = Array.from(gruposMap.values());
+  // numeración consecutiva: primero los miembros de grupos, luego los individuales
+  const numeroFila: Record<string, number> = {};
+  let nFila = 0;
+  gruposDispositivos.forEach(({ miembros }) => {
+    miembros.forEach((d) => {
+      numeroFila[d.id] = nFila++;
+    });
+  });
+  dispositivosSinGrupo.forEach((d) => {
+    numeroFila[d.id] = nFila++;
+  });
+  const algunGrupoAbierto = gruposDispositivos.some(({ grupoId }) => gruposAbiertos[grupoId]);
+  const toggleTodosGrupos = () => {
+    if (algunGrupoAbierto) {
+      setGruposAbiertos({});
+    } else {
+      setGruposAbiertos(
+        Object.fromEntries(gruposDispositivos.map(({ grupoId }) => [grupoId, true]))
+      );
+    }
+  };
   const nOk = estados.filter((e) => e.estado === "ok").length;
   const nDeg = estados.filter((e) => e.estado === "degradado").length;
   const nDown = estados.filter((e) => e.estado === "down").length;
@@ -245,6 +363,11 @@ export default function App() {
           ▲ error de enlace con el backend — {error}
         </p>
       )}
+      {mensaje && (
+        <p className="mb-4 tick border border-acc/40 bg-acc/10 p-3 font-mono text-xs text-acc">
+          ▸ {mensaje}
+        </p>
+      )}
 
       {selPrueba != null ? (
         <>
@@ -282,8 +405,10 @@ export default function App() {
           />
         ) : vista === "catalogo" ? (
           <EquiposRed onVolver={() => setVista("lista")} />
+        ) : vista === "grupos" ? (
+          <Grupos onVolver={() => setVista("lista")} onVerDevice={(id: string) => setSel(id)} />
         ) : vista === "topologia" ? (
-          <Topologia onVolver={() => setVista("lista")} onVerDevice={(id) => setSel(id)} />
+          <Topologia onVolver={() => setVista("lista")} onVerDevice={(id: string) => setSel(id)} />
         ) : (
           <>
             <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1 font-mono text-xs text-mut">
@@ -317,57 +442,138 @@ export default function App() {
               />
             </div>
 
+          {/* filtro de vista: todos / grupos / dispositivos individuales */}
+          <div className="mb-2 flex flex-wrap items-center gap-3">
+            <div className="flex border border-edge">
+              {(
+                [
+                  ["todos", `Todos (${dispositivos.length})`],
+                  ["grupos", `Grupos (${gruposDispositivos.length})`],
+                  ["individuales", `Individuales (${dispositivosSinGrupo.length})`],
+                ] as const
+              ).map(([valor, etiqueta]) => (
+                <button
+                  key={valor}
+                  onClick={() => setFiltroVista(valor)}
+                  className={`px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] not-last:border-r not-last:border-edge transition-colors ${
+                    filtroVista === valor
+                      ? "bg-acc/15 text-acc"
+                      : "text-mut hover:bg-panel2 hover:text-fg"
+                  }`}
+                >
+                  {etiqueta}
+                </button>
+              ))}
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              {filtroVista !== "individuales" && gruposDispositivos.length > 0 && (
+                <button
+                  onClick={toggleTodosGrupos}
+                  className="border border-edge bg-panel px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] text-mut transition-colors hover:border-acc/60 hover:text-fg"
+                  title={
+                    algunGrupoAbierto
+                      ? "Contraer todos los grupos"
+                      : "Expandir todos los grupos"
+                  }
+                >
+                  <span className="ico">{algunGrupoAbierto ? "▴" : "▾"}</span>{" "}
+                  {algunGrupoAbierto ? "Colapsar todo" : "Expandir todo"}
+                </button>
+              )}
+              <button
+                onClick={reiniciarTodos}
+                className="border border-crit/40 bg-crit/5 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-crit transition-colors hover:bg-crit/15 hover:border-crit"
+                title="Reiniciar supervisión de todos los dispositivos y cerrar caídas abiertas"
+              >
+                <span className="ico">↻</span> Reiniciar monitoreos
+              </button>
+            </div>
+          </div>
+
           <div className="overflow-hidden border border-edge bg-panel">
-            <div className="grid grid-cols-[3.5rem_1fr_6.5rem_6rem_9rem] gap-x-4 border-b border-edge px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.25em] text-dim">
+            <div className={`grid ${GRID_COLS} gap-x-3 border-b border-edge px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.25em] text-dim`}>
               <span>Nodo</span>
               <span>Designación</span>
+              <span>Grupo</span>
               <span className="text-right">Rtt</span>
               <span className="text-right">24h</span>
               <span className="text-right">Estado</span>
             </div>
-            {dispositivos.map((d, i) => {
-              const e = estados.find((x) => x.device_id === d.id);
-              const est = e?.estado ?? "ok";
-              return (
-                <button
-                  key={d.id}
-                  onClick={() => setSel(d.id)}
-                  className={`grid w-full grid-cols-[3.5rem_1fr_6.5rem_6rem_9rem] items-center gap-x-4 border-l-2 px-4 py-3 text-left transition-colors ${BORDE[est]} hover:bg-panel2 ${
-                    i % 2 ? "bg-panel2/40" : ""
-                  }`}
-                >
-                  <span className="font-mono text-xs text-dim">N-{String(i + 1).padStart(2, "0")}</span>
-                  <span className="flex min-w-0 items-baseline gap-3">
-                    <span className="truncate font-medium text-fg">{d.nombre}</span>
-                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-xs text-mut">
-                      {d.host}
-                      <BotonCopiar texto={d.host} />
-                    </span>
-                  </span>
-                  <span className="text-right font-mono text-sm text-fg">
-                    {e?.ultimo_rtt_ms != null ? `${e.ultimo_rtt_ms.toFixed(0)}ms` : "—"}
-                  </span>
-                  <span className={`text-right font-mono text-sm ${colDispo(disp24[d.id]?.disponibilidad_pct)}`}>
-                    {disp24[d.id]?.disponibilidad_pct != null ? (
-                      <>
-                        {disp24[d.id].disponibilidad_pct!.toFixed(1)}%
-                        <span className={disp24[d.id].caidas_n ? "text-crit" : "text-dim"}>
-                          {" "}· {disp24[d.id].caidas_n}
+
+            {/* grupos primero */}
+            {(filtroVista === "todos" || filtroVista === "grupos") &&
+              gruposDispositivos.map(({ grupoId, grupoNombre, miembros }) => {
+                const estadosGrupo = miembros.map((d) => {
+                  const e = estados.find((x) => x.device_id === d.id);
+                  return e?.estado ?? "ok";
+                });
+                const nOk = estadosGrupo.filter((e) => e === "ok").length;
+                const nDeg = estadosGrupo.filter((e) => e === "degradado").length;
+                const nDown = estadosGrupo.filter((e) => e === "down").length;
+                const abierto = gruposAbiertos[grupoId] ?? false;
+                const todoOk = miembros.length > 0 && nOk === miembros.length;
+                const todoCaido = miembros.length > 0 && nDown === miembros.length;
+                const estiloGrupo = todoCaido
+                  ? ESTILO_GRUPO.crit
+                  : todoOk
+                    ? ESTILO_GRUPO.ok
+                    : ESTILO_GRUPO.warn;
+
+                return (
+                  <Fragment key={`grupo-${grupoId}`}>
+                    <div
+                      onClick={() => toggleGrupo(grupoId)}
+                      className={`grid ${GRID_COLS} items-center gap-x-3 border-b border-l-2 border-edge ${estiloGrupo} px-4 py-2.5 cursor-pointer transition-colors`}
+                    >
+                      <span className="font-mono text-xs text-mut">
+                        {abierto ? "▾" : "▸"}
+                      </span>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate whitespace-nowrap font-mono text-xs font-semibold text-fg" title={grupoNombre}>
+                          {grupoNombre}
                         </span>
-                      </>
-                    ) : (
-                      "—"
-                    )}
+                        <span className="shrink-0 font-mono text-[10px] text-dim">
+                          ({miembros.length})
+                        </span>
+                      </span>
+                      <span className="min-w-0 truncate whitespace-nowrap text-right font-mono text-[11px] text-fg">
+                        {nOk} ok · {nDeg} deg · {nDown} down
+                      </span>
+                      <span className="text-right font-mono text-xs text-dim">—</span>
+                      <span className="text-right font-mono text-xs text-dim">—</span>
+                      <span className="text-right font-mono text-xs text-dim">—</span>
+                    </div>
+                    {abierto &&
+                      miembros.map((d) => renderFilaDispositivo(d, numeroFila[d.id] ?? 0))}
+                  </Fragment>
+                );
+              })}
+
+            {/* división entre grupos y dispositivos individuales */}
+            {filtroVista === "todos" &&
+              gruposDispositivos.length > 0 &&
+              dispositivosSinGrupo.length > 0 && (
+                <div className="flex items-center gap-3 border-b border-edge bg-panel2/20 px-4 py-1.5">
+                  <span className="h-px flex-1 bg-edge" />
+                  <span className="font-mono text-[9px] uppercase tracking-[0.25em] text-dim">
+                    dispositivos individuales
                   </span>
-                  <span className="flex items-center justify-end gap-3">
-                    <span className={`h-2 w-2 ${LED[est]}`} />
-                    <span className={`w-24 border px-2 py-0.5 text-right font-mono text-[10px] font-medium tracking-[0.12em] ${BADGE[est]}`}>
-                      {ESTADO_TXT[est]}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
+                  <span className="h-px flex-1 bg-edge" />
+                </div>
+              )}
+
+            {/* dispositivos individuales (sin grupo) después */}
+            {(filtroVista === "todos" || filtroVista === "individuales") &&
+              dispositivosSinGrupo.map((d) => renderFilaDispositivo(d, numeroFila[d.id] ?? 0))}
+
+            {((filtroVista === "grupos" && gruposDispositivos.length === 0) ||
+              (filtroVista === "individuales" && dispositivosSinGrupo.length === 0)) && (
+              <div className="px-4 py-8 text-center font-mono text-xs text-mut">
+                {filtroVista === "grupos"
+                  ? "no hay grupos creados todavía"
+                  : "todos los dispositivos están asignados a un grupo"}
+              </div>
+            )}
           </div>
           {dispositivos.length === 0 && (
             <div className="mt-3 border border-dashed border-edgehi p-8 text-center">

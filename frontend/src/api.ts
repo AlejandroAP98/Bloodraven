@@ -13,6 +13,10 @@ export type DispOut = {
   silencio_hasta: string | null;
   activo: boolean;
   en_topologia: boolean;
+  padre_id: string | null;
+  padre_nombre: string | null;
+  grupo_id: string | null;
+  grupo_nombre: string | null;
 };
 
 export type Regla = {
@@ -653,7 +657,113 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ incluir }),
     }).then((r) => j<DispOut>(r)),
+
+  // ---- grupos de dispositivos ----
+  grupos: () => fetch("/api/grupos").then((r) => j<GrupoOut[]>(r)),
+  crearGrupo: (d: GrupoIn) =>
+    fetch("/api/grupos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(d),
+    }).then((r) => j<GrupoOut>(r)),
+  editarGrupo: (id: string, d: GrupoIn) =>
+    fetch(`/api/grupos/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(d),
+    }).then((r) => j<GrupoOut>(r)),
+  eliminarGrupo: (id: string) =>
+    fetch(`/api/grupos/${id}`, { method: "DELETE" }).then((r) => r.ok),
+  grupoDetalle: (id: string) =>
+    fetch(`/api/grupos/${id}`).then(
+      (r) =>
+        j<{ grupo: GrupoOut; estado_agregado: EstadoGrupo }>(r)
+    ),
+  agregarMiembroGrupo: (grupo_id: string, device_id: string) =>
+    fetch(`/api/grupos/${grupo_id}/miembros`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device_id }),
+    }).then((r) => j<GrupoMiembroOut>(r)),
+  quitarMiembroGrupo: (grupo_id: string, device_id: string) =>
+    fetch(`/api/grupos/${grupo_id}/miembros/${device_id}`, {
+      method: "DELETE",
+    }).then((r) => r.ok),
+  silenciarGrupo: (grupo_id: string, horas: number) =>
+    fetch(`/api/grupos/${grupo_id}/silencio?horas=${horas}`, {
+      method: "POST",
+    }).then((r) => j<{ silenciados: number; silencio_hasta: string | null }>(r)),
+  estadoGrupo: (grupo_id: string) =>
+    fetch(`/api/grupos/${grupo_id}/estado`).then((r) => j<EstadoGrupo>(r)),
+  reiniciarMonitoreos: () =>
+    fetch("/api/monitoreo/reiniciar-todos", { method: "POST" }).then((r) => r.ok),
 };
+
+// ---------------------------------------------------------------- grupos
+
+export type TipoGrupo = "manual" | "lan_dinamica" | "hibrido";
+export type ReglaEstadoGrupo = "cualquiera_down" | "todos_down" | "porcentaje";
+
+export type GrupoIn = {
+  nombre: string;
+  descripcion?: string | null;
+  tipo?: TipoGrupo;
+  cidr?: string | null;
+  regla_estado?: ReglaEstadoGrupo;
+  umbral_pct?: number | null;
+  activo?: boolean;
+};
+
+export type GrupoMiembroIn = { device_id: string };
+
+export type GrupoMiembroOut = {
+  grupo_id: string;
+  device_id: string;
+  agregado_en: string;
+  agregado_por: string | null;
+  dispositivo: DispOut;
+};
+
+export type GrupoOut = {
+  id: string;
+  nombre: string;
+  descripcion: string | null;
+  tipo: TipoGrupo;
+  cidr: string | null;
+  regla_estado: ReglaEstadoGrupo;
+  umbral_pct: number | null;
+  activo: boolean;
+  creado_en: string;
+  n_miembros: number;
+  n_down: number;
+  estado: string | null;
+};
+
+export type EstadoMiembro = {
+  device_id: string;
+  nombre: string;
+  host: string;
+  estado: string; // ok | degradado | down | sin_acceso | sin_datos
+  depende_de: string | null;
+  origen?: "manual" | "cidr" | null;
+};
+
+export type EstadoGrupo = {
+  grupo_id: string;
+  nombre: string;
+  estado: string; // ok | degradado | down | sin_acceso | sin_datos
+  n_total: number;
+  n_ok: number;
+  n_degradado: number;
+  n_down: number;
+  n_sin_acceso: number;
+  n_sin_datos: number;
+  regla_estado: ReglaEstadoGrupo;
+  umbral_pct: number | null;
+  miembros: EstadoMiembro[];
+};
+
+export type TipoEstadoGrupo = "ok" | "degradado" | "down" | "sin_datos";
 
 export const fmtDur = (s: number) => {
   if (s < 60) return `${s.toFixed(0)}s`;

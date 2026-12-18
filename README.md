@@ -127,6 +127,40 @@ servidor* (cierre limpio). Estado interno en `logs/`: `bloodraven.pid`,
 schtasks /create /tn Bloodraven /sc onlogon /tr "powershell -ExecutionPolicy Bypass -File C:\ruta\a\bloodraven\run.ps1"
 ```
 
+### Exponer en LAN (opcional — decisión explícita)
+
+Por defecto el servidor escucha en `127.0.0.1`: solo esta PC lo ve. No hay
+login: quien acceda al puerto puede ver dashboards y disparar `reboot` /
+`poe_cycle` de los equipos, por eso el default es local y exponer es una
+decisión del operador.
+
+`exponer.ps1` administra la exposición y su **lista de orígenes permitidos**
+(IPs sueltas o rangos CIDR; la regla de firewall `Bloodraven LAN` es la
+barrera):
+
+```powershell
+.\exponer.ps1                                   # interactivo
+.\exponer.ps1 -Subredes "10.200.200.0/28"       # exponer con lista inicial
+.\exponer.ps1 -Permitir "10.200.5.20,10.200.5.0/24"   # agregar orígenes
+.\exponer.ps1 -Revocar "10.200.5.20"            # quitar orígenes
+.\exponer.ps1 -Lista                            # ver los permitidos
+.\exponer.ps1 -Quitar                           # rollback (regla + HOST)
+```
+
+- Requiere PowerShell **como administrador** para tocar el firewall (el
+  script lo avisa, no se auto-eleva).
+- Cambia `HOST=0.0.0.0` en `.env` con confirmación; sin regla de permitir el
+  puerto queda **armado y cerrado** (el firewall bloquea el entrante por
+  default).
+- La regla filtra por **origen** de la conexión: la deja pasar solo si llega.
+  Verifica alcanzabilidad desde el equipo a autorizar:
+  `Test-NetConnection <ip-del-servidor> -Port <puerto>`.
+- No expongas a internet ni reenvíes puertos del router hacia el puerto de
+  Bloodraven.
+- Nota: con `0.0.0.0`, el icono de bandeja y `run.ps1` abren la interfaz en
+  `http://127.0.0.1:PORT/` (0.0.0.0 es "todas las interfaces", no una
+  dirección navegable).
+
 ## Config (`.env`)
 
 | Variable | Default | Nota |
@@ -212,9 +246,11 @@ POST   /api/acciones/{ip}/poe_cycle      # (mikrotik) {confirmar: true, puerto}
   en `credencial_clave.key` (fuera de git). Sin esa clave, lo guardado no se
   descifra.
 - Por defecto el servidor **escucha en 127.0.0.1**: para usarlo en red/LAN,
-  cambia `HOST` — y de forma **obligatoria** protégelo detrás de un
-  reverse-proxy con TLS y autenticación; Bloodraven no incluye login propio
-  por ahora.
+  usa `.\exponer.ps1` (sección *Exponer en LAN*) — cambia `HOST` a `0.0.0.0`
+  y administra una lista de orígenes permitidos por firewall. Sigue siendo
+  un servicio **sin login**: autoriza solo subredes confiables; para redes
+  no confiables, protégelo detrás de un reverse-proxy con TLS y
+  autenticación.
 - El SSH hacia aireOS **no verifica host key** (los radios usan claves
   autofirma y rotan al flashear): es una concesión pensada para equipos de
   campo, tenlo presente. Las credenciales se usan solo contra la IP guardada.

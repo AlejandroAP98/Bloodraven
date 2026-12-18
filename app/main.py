@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
-from app.routers import acciones, catalogo, datos, devices, prueba, topologia, topologia_general
+from app.routers import acciones, catalogo, datos, devices, grupos, monitoreo, prueba, topologia, topologia_general
 from app.workers.agregador import consolidar
 from app.workers.chequeos import cerrar_http
 from app.workers.probes import correr_scheduler, detener_scheduler
@@ -60,6 +60,8 @@ app.include_router(catalogo.router)
 app.include_router(prueba.router)
 app.include_router(topologia.router)
 app.include_router(topologia_general.router)
+app.include_router(grupos.router)
+app.include_router(monitoreo.router)
 
 
 @app.get("/api/health")
@@ -125,11 +127,15 @@ def main() -> None:
     )
     server = uvicorn.Server(config)
 
+    # 0.0.0.0 es "escucha en todas las interfaces", no una direccion
+    # navegable: para abrir la interfaz se usa localhost
+    host_url = "127.0.0.1" if settings.host in ("0.0.0.0", "::") else settings.host
+
     if settings.bandeja:
         try:
             from app import bandeja
             bandeja.iniciar(
-                url=f"http://{settings.host}:{settings.port}/",
+                url=f"http://{host_url}:{settings.port}/",
                 detener=lambda: setattr(server, "should_exit", True),
             )
         except Exception as exc:  # la bandeja nunca debe tumbar el arranque

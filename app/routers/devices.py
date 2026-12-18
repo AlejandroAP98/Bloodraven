@@ -5,9 +5,25 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.database import SesionLocal
-from app.models import AggDia, AggHora, AggMin, CambioRuta, Dispositivo, HopSample, MuestraPing, Outage, ReglaAlerta, TopoAristaGuardada, TopoNodoGuardado
+from app.grupos_util import dispositivo_en_red, parse_cidr
+from app.models import (
+    AggDia,
+    AggHora,
+    AggMin,
+    CambioRuta,
+    Dispositivo,
+    Grupo,
+    GrupoDispositivo,
+    HopSample,
+    MuestraPing,
+    Outage,
+    ReglaAlerta,
+    TopoAristaGuardada,
+    TopoNodoGuardado,
+)
 from app.schemas import DispositivoIn, DispositivoOut, ReglaIn, SilencioIn, TopologiaIn, dispositivo_out
 from app.workers.probes import notificar_cambio, reiniciar_estado_device
 
@@ -19,10 +35,89 @@ async def get_db() -> AsyncSession:
         yield sesion
 
 
+async def _grupos_efectivos(
+    db: AsyncSession, dispositivos: list[Dispositivo]
+) -> dict[str, tuple[str, str]]:
+    """Resuelve el grupo efectivo de cada dispositivo: primero membresías
+    manuales explícitas, luego coincidencias por CIDR (LAN dinámica/híbrida)."""
+    res_g = await db.execute(
+        select(Grupo).where(Grupo.activo == True).order_by(Grupo.nombre)  # noqa: E712
+    )
+    grupos = res_g.scalars().all()
+    res_m = await db.execute(
+        select(GrupoDispositivo.device_id, GrupoDispositivo.grupo_id).join(
+            Grupo, Grupo.id == GrupoDispositivo.grupo_id
+        )
+    )
+    manual_por_device: dict[str, set[str]] = {}
+    for device_id, grupo_id in res_m.all():
+        manual_por_device.setdefault(str(device_id), set()).add(str(grupo_id))
+
+    redes = {
+        str(g.id): parse_cidr(g.cidr)
+        for g in grupos
+        if g.tipo in ("lan_dinamica", "hibrido")
+    }
+    resultado: dict[str, tuple[str, str]] = {}
+    for d in dispositivos:
+        did = str(d.id)
+        manual_gids = manual_por_device.get(did, set())
+        # 1) membresía manual explícita (los grupos puramente dinámicos la ignoran)
+        for g in grupos:
+            if g.tipo in ("manual", "hibrido") and str(g.id) in manual_gids:
+                resultado[did] = (str(g.id), g.nombre)
+                break
+        if did in resultado:
+            continue
+        # 2) coincidencia automática por CIDR
+        for g in grupos:
+            if g.tipo in ("lan_dinamica", "hibrido") and dispositivo_en_red(
+                d, redes.get(str(g.id))
+            ):
+                resultado[did] = (str(g.id), g.nombre)
+                break
+    return resultado
+
+
 @router.get("", response_model=list[DispositivoOut])
 async def listar(db: AsyncSession = Depends(get_db)) -> list[DispositivoOut]:
-    res = await db.execute(select(Dispositivo).order_by(Dispositivo.nombre))
-    return [dispositivo_out(d) for d in res.scalars().all()]
+    res = await db.execute(
+        select(Dispositivo)
+        .options(selectinload(Dispositivo.padre))
+        .order_by(Dispositivo.nombre)
+    )
+    dispositivos = list(res.scalars().all())
+    grupos_por_device = await _grupos_efectivos(db, dispositivos)
+    return [
+        dispositivo_out(
+            d,
+            padre_nombre=d.padre.nombre if d.padre else None,
+            grupo_id=grupos_por_device.get(str(d.id), (None, None))[0],
+            grupo_nombre=grupos_por_device.get(str(d.id), (None, None))[1],
+        )
+        for d in dispositivos
+    ]
+
+
+async def _verificar_no_ciclo(
+    db: AsyncSession, device_id: uuid.UUID, nuevo_padre_id: uuid.UUID | None
+) -> None:
+    """Evita que un dispositivo sea su propio ancestro (ciclo en la jerarquía)."""
+    if nuevo_padre_id is None:
+        return
+    if nuevo_padre_id == device_id:
+        raise HTTPException(409, "Un dispositivo no puede ser su propio padre")
+    actual = nuevo_padre_id
+    visitados: set[uuid.UUID] = set()
+    while actual is not None and actual not in visitados:
+        visitados.add(actual)
+        res = await db.execute(select(Dispositivo.padre_id).where(Dispositivo.id == actual))
+        row = res.first()
+        if row is None:
+            break
+        actual = row[0]
+        if actual == device_id:
+            raise HTTPException(409, "Elegir ese padre crearía un ciclo en la jerarquía")
 
 
 @router.post("", response_model=DispositivoOut, status_code=201)
@@ -36,6 +131,8 @@ async def crear(
         raise HTTPException(409, "Ya existe un dispositivo con ese nombre")
     d = Dispositivo(**data.model_dump())
     db.add(d)
+    await db.flush()
+    await _verificar_no_ciclo(db, d.id, d.padre_id)
     await db.commit()
     await db.refresh(d)
     await notificar_cambio()
@@ -46,10 +143,22 @@ async def crear(
 async def obtener(
     device_id: uuid.UUID, db: AsyncSession = Depends(get_db)
 ) -> DispositivoOut:
-    d = await db.get(Dispositivo, device_id)
+    res = await db.execute(
+        select(Dispositivo)
+        .options(selectinload(Dispositivo.padre))
+        .where(Dispositivo.id == device_id)
+    )
+    d = res.scalar_one_or_none()
     if not d:
         raise HTTPException(404, "Dispositivo no encontrado")
-    return dispositivo_out(d)
+    grupos_por_device = await _grupos_efectivos(db, [d])
+    grupo_id, grupo_nombre = grupos_por_device.get(str(d.id), (None, None))
+    return dispositivo_out(
+        d,
+        padre_nombre=d.padre.nombre if d.padre else None,
+        grupo_id=grupo_id,
+        grupo_nombre=grupo_nombre,
+    )
 
 
 @router.put("/{device_id}", response_model=DispositivoOut)
@@ -71,6 +180,7 @@ async def actualizar(
     host_cambio = d.host != data.host
     for campo, valor in data.model_dump().items():
         setattr(d, campo, valor)
+    await _verificar_no_ciclo(db, device_id, d.padre_id)
     if host_cambio:
         await cerrar_outages_abiertos(db, device_id)
     await db.commit()

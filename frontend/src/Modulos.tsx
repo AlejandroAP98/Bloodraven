@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-export type Vista = "comparar" | "descubrir" | "catalogo" | "topologia";
+export type Vista = "comparar" | "descubrir" | "catalogo" | "topologia" | "grupos";
 
 /* ── Iconografía de módulo (trazo 1.5, estilo técnico) ── */
 
@@ -36,6 +36,17 @@ function IconoCatalogo() {
   );
 }
 
+function IconoGrupos() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="9" cy="8.5" r="2.75" />
+      <path d="M3.5 19.5c0-3.2 2.3-5.5 5.5-5.5s5.5 2.3 5.5 5.5" />
+      <path d="M15.5 6.2a2.5 2.5 0 0 1 0 4.6" />
+      <path d="M16.5 14c2.4 0 4 1.8 4 4.4" />
+    </svg>
+  );
+}
+
 function IconoTopologia() {
   return (
     <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="square" aria-hidden>
@@ -61,13 +72,14 @@ const MODULOS: Modulo[] = [
   { id: "descubrir", etiqueta: "Descubrir", descripcion: "barrido icmp + identificación por puertos", icono: <IconoDescubrir /> },
   { id: "catalogo", etiqueta: "Catálogo", descripcion: "inventario de equipos de la red", icono: <IconoCatalogo /> },
   { id: "topologia", etiqueta: "Topología", descripcion: "mapa de la red · rutas y selección", icono: <IconoTopologia /> },
+  { id: "grupos", etiqueta: "Grupos", descripcion: "agrupamientos de dispositivos por LAN o lógica", icono: <IconoGrupos /> },
 ];
 
 export function Modulos({ onAbrir }: { onAbrir: (v: Vista) => void }) {
   return (
     <nav aria-label="Módulos del sistema" className="mb-3">
       <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.28em] text-dim">módulos</p>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
         {MODULOS.map((m) => (
           <button
             key={m.id}

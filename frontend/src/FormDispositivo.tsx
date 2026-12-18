@@ -51,6 +51,7 @@ export function FormDispositivo({
       : { ...vacio, ...(prefill ?? {}) }
   );
   const [reglas, setReglas] = useState<Regla[]>(REGLAS_DEF);
+  const [padresDisponibles, setPadresDisponibles] = useState<DispOut[]>([]);
   const [error, setError] = useState("");
   const campo = (k: keyof DispOut) => (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
@@ -58,8 +59,13 @@ export function FormDispositivo({
     setForm({
       ...form,
       [k]:
-        k === "nombre" || k === "host" || k === "texto_buscado" || k === "dns_servidor" || k === "tipo"
-          ? (e.target.value as string)
+        k === "nombre" ||
+        k === "host" ||
+        k === "texto_buscado" ||
+        k === "dns_servidor" ||
+        k === "tipo" ||
+        k === "padre_id"
+          ? (e.target.value as string) || null
           : Number(e.target.value),
     });
 
@@ -71,6 +77,23 @@ export function FormDispositivo({
         setReglas(REGLAS_DEF.map((d) => porTipo.get(d.tipo) ?? d));
       })
       .catch(() => {});
+  }, [inicial?.id]);
+
+  useEffect(() => {
+    let vivo = true;
+    api.dispositivos()
+      .then((lista) => {
+        if (!vivo) return;
+        // excluir el dispositivo en edición para no auto-referenciar
+        const idExcluir = inicial?.id ?? null;
+        setPadresDisponibles(
+          lista.filter((d) => d.id !== idExcluir)
+        );
+      })
+      .catch(() => {});
+    return () => {
+      vivo = false;
+    };
   }, [inicial?.id]);
 
   return (
@@ -147,6 +170,23 @@ export function FormDispositivo({
             {form.tipo === "http" ? "URL completa" : "Host"}
           </span>
           <input required value={form.host ?? ""} onChange={campo("host")} placeholder={PLACEHOLDER[form.tipo ?? "icmp"]} className="inp" />
+        </label>
+
+        <label className="block">
+          <span className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.2em] text-mut">
+            Padre / gateway (jerarquía)
+          </span>
+          <select value={form.padre_id ?? ""} onChange={campo("padre_id")} className="inp">
+            <option value="">ninguno (acceso directo)</option>
+            {padresDisponibles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.nombre} · {p.host}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 font-mono text-[9px] text-mut">
+            Si este dispositivo cae, los que dependen de él se marcarán como sin acceso.
+          </p>
         </label>
 
         <div className="grid grid-cols-2 gap-3">
