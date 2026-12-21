@@ -52,8 +52,12 @@ async def _tiene_ancestro_down(
 ) -> tuple[bool, str | None]:
     """Sube por la cadena de padres y verifica si algún ancestro tiene
     outage abierto. Devuelve (tiene_ancestro_down, nombre_del_ancestro)."""
-    actual: uuid.UUID | None = device_id
-    visitados: set[uuid.UUID] = set()
+    res_d = await db.execute(
+        select(Dispositivo.padre_id).where(Dispositivo.id == device_id)
+    )
+    row_d = res_d.first()
+    actual: uuid.UUID | None = row_d[0] if row_d is not None else None
+    visitados: set[uuid.UUID] = {device_id}
     while actual is not None and actual not in visitados:
         visitados.add(actual)
         res = await db.execute(
@@ -65,11 +69,11 @@ async def _tiene_ancestro_down(
         if row is None:
             break
         padre_id, nombre = row
-        # verificar outage abierto de este ancestro
+        # verificar outage abierto de este ancestro (puede haber más de uno)
         res_o = await db.execute(
-            select(Outage).where(
-                Outage.device_id == actual, Outage.fin.is_(None)
-            )
+            select(Outage.id)
+            .where(Outage.device_id == actual, Outage.fin.is_(None))
+            .limit(1)
         )
         if res_o.scalar_one_or_none() is not None:
             return True, nombre
@@ -208,11 +212,11 @@ async def _calcular_estado_grupo(
             )
             continue
 
-        # outage abierto propio
+        # outage abierto propio (puede haber más de uno)
         res_o = await db.execute(
-            select(Outage).where(
-                Outage.device_id == d.id, Outage.fin.is_(None)
-            )
+            select(Outage.id)
+            .where(Outage.device_id == d.id, Outage.fin.is_(None))
+            .limit(1)
         )
         outage_abierto = res_o.scalar_one_or_none() is not None
 
