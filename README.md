@@ -35,8 +35,11 @@ telemetría por equipo — todo standalone, corriendo en Windows.
   celda, switch, cámara, DVR, PC…) y notas; nombre/notas también se pueden
   completar por firmas de banner del sondeo.
 - **Copias de seguridad del catálogo**: exportar/importar el catálogo en JSON
-  (modos *combinar* o *reemplazar*) e **importar el XML de The Dude** de MikroTik
-  (DeviceType + Device, hasta 20k equipos; lo catalogado a mano prevalece).
+  (modos *combinar* o *reemplazar*), **importar el XML de The Dude** de MikroTik
+  (DeviceType + Device, hasta 20k equipos; lo catalogado a mano prevalece) e
+  **importar el catálogo XML de GmpRed** con reconciliación por IP: vista previa
+  de nuevos/modificados/sin cambios/ausentes y aplicación solo al confirmar
+  (los equipos ausentes del XML no se borran).
 - **Topología**: 
   - *por dispositivo*: ruta de referencia, cambios de ruta observados e
     identificación de hosts por hop (reverse-DNS en caché);
@@ -222,6 +225,7 @@ GET /api/prueba/ping | /api/prueba/ruta      # ad-hoc, sin registrar
 GET/PUT/DELETE /api/equipos_red/{ip}         # catálogo: nombre, rol, notas
 POST   /api/equipos_red/exportacion          # IMPORTAR JSON del catálogo (combinar|reemplazar)
 POST   /api/equipos_red/importado            # IMPORTAR XML de The Dude
+POST   /api/equipos_red/importar_gmpred?modo=analizar|aplicar  # XML de GmpRed: vista previa por IP / aplicar
 
 # topología
 GET    /api/topologia                        # mapa inferido de la ventana

@@ -21,6 +21,37 @@ function cmpIp(a: string, b: string): number {
 
 type CampoOrden = "ip" | "nombre" | "rol";
 
+type CambioGmp = { anterior: string | null; nuevo: string | null };
+
+type AnalisisGmp = {
+  modo: "analizar";
+  n_xml: number;
+  validos: number;
+  invalidos: { fila: number; ip: string; motivo: string }[];
+  invalidos_total: number;
+  duplicados: number;
+  nuevos: { ip: string; nombre: string; rol: string; notas: string | null }[];
+  nuevos_total: number;
+  modificados: { ip: string; nombre: string; cambios: Record<string, CambioGmp> }[];
+  modificados_total: number;
+  sin_cambios: number;
+  solo_en_bloodraven: { ip: string; nombre: string | null; rol: string | null }[];
+  solo_en_bloodraven_total: number;
+  truncado: boolean;
+};
+
+type ResultadoGmp = {
+  modo: "aplicar";
+  n_xml: number;
+  validos: number;
+  invalidos_total: number;
+  duplicados: number;
+  insertadas: number;
+  actualizadas: number;
+  sin_cambios: number;
+  solo_en_bloodraven_total: number;
+};
+
 
 // formulario de alta/edición de una entrada del catálogo
 function FormEquipo({
@@ -110,6 +141,13 @@ export function EquiposRed({ onVolver }: { onVolver: () => void }) {
     ip_invalida: number;
     por_rol: Record<string, number>;
   }>(null);
+  // importador/reconciliador del XML de GmpRed (vista previa por IP)
+  const [importandoGmp, setImportandoGmp] = useState(false);
+  const [aplicandoGmp, setAplicandoGmp] = useState(false);
+  const [nombreArchivoGmp, setNombreArchivoGmp] = useState("");
+  const [xmlGmp, setXmlGmp] = useState<string | null>(null);
+  const [analisisGmp, setAnalisisGmp] = useState<AnalisisGmp | null>(null);
+  const [resultadoGmp, setResultadoGmp] = useState<ResultadoGmp | null>(null);
   // exportar / importar el catálogo completo como JSON portable
   const [importandoCat, setImportandoCat] = useState(false);  const [resumenCatalogo, setResumenCatalogo] = useState<null | {
     n_archivo: number;
@@ -208,6 +246,63 @@ export function EquiposRed({ onVolver }: { onVolver: () => void }) {
     }
   };
 
+  // XML de GmpRed: primero se analiza (sin escribir) y se muestra la vista previa
+  const analizarGmp = async (archivo: File) => {
+    setImportandoGmp(true);
+    setAnalisisGmp(null);
+    setResultadoGmp(null);
+    setXmlGmp(null);
+    setError("");
+    try {
+      const texto = await archivo.text();
+      const r = await fetch("/api/equipos_red/importar_gmpred?modo=analizar", {
+        method: "POST",
+        headers: { "Content-Type": "application/xml" },
+        body: texto,
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data?.detail ?? r.statusText);
+      setXmlGmp(texto);
+      setNombreArchivoGmp(archivo.name);
+      setAnalisisGmp(data as AnalisisGmp);
+    } catch (e) {
+      setError(`importación GmpRed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setImportandoGmp(false);
+    }
+  };
+
+  const aplicarGmp = async () => {
+    if (!xmlGmp) return;
+    setAplicandoGmp(true);
+    setError("");
+    try {
+      const r = await fetch("/api/equipos_red/importar_gmpred?modo=aplicar", {
+        method: "POST",
+        headers: { "Content-Type": "application/xml" },
+        body: xmlGmp,
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data?.detail ?? r.statusText);
+      setResultadoGmp(data as ResultadoGmp);
+      setAnalisisGmp(null);
+      setXmlGmp(null);
+      setNombreArchivoGmp("");
+      await cargar();
+    } catch (e) {
+      setError(`aplicación GmpRed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setAplicandoGmp(false);
+    }
+  };
+
+  const cerrarGmp = () => {
+    setAnalisisGmp(null);
+    setResultadoGmp(null);
+    setXmlGmp(null);
+    setNombreArchivoGmp("");
+  };
+
   // descarga el catálogo completo como JSON portable (para otro Bloodraven)
   const exportar = async () => {
     setError("");
@@ -304,6 +399,23 @@ export function EquiposRed({ onVolver }: { onVolver: () => void }) {
               />
             </label>
             <label
+              className={`cursor-pointer border border-edge px-3 py-1.5 font-mono text-xs uppercase tracking-[0.15em] text-mut transition-colors hover:border-acc/50 hover:bg-acc/10 hover:text-acc ${importandoGmp || aplicandoGmp ? "pointer-events-none opacity-50" : ""}`}
+              title="Importar el XML exportado de GmpRed: compara por IP y muestra una vista previa antes de aplicar"
+            >
+              {importandoGmp ? "analizando…" : (<><span className="ico">⭳</span> importar GmpRed (.xml)</>)}
+              <input
+                type="file"
+                accept=".xml,text/xml,application/xml"
+                className="hidden"
+                disabled={importandoGmp || aplicandoGmp}
+                onChange={(ev) => {
+                  const f = ev.target.files?.[0];
+                  if (f) analizarGmp(f);
+                  ev.target.value = "";
+                }}
+              />
+            </label>
+            <label
               className={`cursor-pointer border border-edge px-3 py-1.5 font-mono text-xs uppercase tracking-[0.15em] text-mut transition-colors hover:border-acc/50 hover:bg-acc/10 hover:text-acc ${importando ? "pointer-events-none opacity-50" : ""}`}
               title="Agregar las IPs del export XML de The Dude (no se toca lo catalogado a mano)"
             >
@@ -334,6 +446,151 @@ export function EquiposRed({ onVolver }: { onVolver: () => void }) {
         <p className="border border-edge bg-panel p-3 font-mono text-xs text-mut">
           leyendo el XML de The Dude… (el archivo pesa ~100 MB; puede tardar unos segundos)
         </p>
+      )}
+
+      {importandoGmp && (
+        <p className="border border-edge bg-panel p-3 font-mono text-xs text-mut">
+          analizando el XML de GmpRed… no se escribirá nada hasta que confirmes
+        </p>
+      )}
+
+      {analisisGmp && (
+        <div className="border border-acc/40 bg-acc/5 p-3 font-mono text-xs">
+          <div className="mb-1 font-mono text-[9px] uppercase tracking-[0.2em] text-dim">
+            vista previa importación GmpRed{nombreArchivoGmp ? ` · ${nombreArchivoGmp}` : ""}
+          </div>
+          <div className="flex flex-wrap gap-x-6 gap-y-1">
+            <span className="text-fg">equipos en el XML <span className="text-acc">{analisisGmp.n_xml}</span></span>
+            <span className="text-ok">nuevos <span className="text-fg">{analisisGmp.nuevos_total}</span></span>
+            <span className="text-warn">modificados <span className="text-fg">{analisisGmp.modificados_total}</span></span>
+            <span className="text-mut">sin cambios <span className="text-fg">{analisisGmp.sin_cambios}</span></span>
+            <span className="text-mut">solo en Bloodraven (no se borran) <span className="text-fg">{analisisGmp.solo_en_bloodraven_total}</span></span>
+            {analisisGmp.invalidos_total > 0 && (
+              <span className="text-crit">inválidos <span className="text-fg">{analisisGmp.invalidos_total}</span></span>
+            )}
+            {analisisGmp.duplicados > 0 && (
+              <span className="text-dim">duplicados XML <span className="text-fg">{analisisGmp.duplicados}</span></span>
+            )}
+          </div>
+
+          {analisisGmp.nuevos.length > 0 && (
+            <div className="mt-2">
+              <div className="text-[9px] uppercase tracking-[0.2em] text-dim">nuevos</div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {analisisGmp.nuevos.map((n) => (
+                  <span key={n.ip} className="border border-ok/30 bg-ok/5 px-1.5 py-0.5 text-[10px]">
+                    <span className="text-acc">{n.ip}</span>{" "}
+                    <span className="text-fg">{n.nombre}</span>{" "}
+                    <span className="text-mut">· {n.rol}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {analisisGmp.modificados.length > 0 && (
+            <div className="mt-2 space-y-1">
+              <div className="text-[9px] uppercase tracking-[0.2em] text-dim">modificados</div>
+              {analisisGmp.modificados.map((m) => (
+                <div key={m.ip} className="border border-warn/30 bg-warn/5 px-2 py-1 text-[10px] leading-relaxed">
+                  <span className="text-acc">{m.ip}</span>{" "}
+                  <span className="text-mut">{m.nombre}</span>
+                  {Object.entries(m.cambios).map(([campo, c]) => (
+                    <span key={campo} className="ml-2 block sm:inline">
+                      {campo}:{" "}
+                      <span className="text-dim line-through">{c.anterior ?? "—"}</span>{" "}
+                      → <span className="text-warn">{c.nuevo ?? "—"}</span>
+                    </span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {analisisGmp.solo_en_bloodraven.length > 0 && (
+            <details className="mt-2 text-[10px] text-mut">
+              <summary className="cursor-pointer select-none">
+                solo en Bloodraven ({analisisGmp.solo_en_bloodraven_total}) — se conservan sin cambios
+              </summary>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {analisisGmp.solo_en_bloodraven.map((s) => (
+                  <span key={s.ip} className="border border-edge px-1.5 py-0.5">
+                    <span className="text-fg">{s.ip}</span> {s.nombre ?? "—"}
+                  </span>
+                ))}
+              </div>
+            </details>
+          )}
+
+          {analisisGmp.invalidos.length > 0 && (
+            <details className="mt-2 text-[10px] text-crit/80">
+              <summary className="cursor-pointer select-none">
+                filas inválidas ({analisisGmp.invalidos_total})
+              </summary>
+              <ul className="mt-1 space-y-0.5">
+                {analisisGmp.invalidos.map((inv, i) => (
+                  <li key={`${inv.fila}-${i}`}>
+                    fila {inv.fila} ({inv.ip || "sin IP"}): {inv.motivo}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {analisisGmp.truncado && (
+            <p className="mt-2 text-[10px] text-dim">
+              La vista previa muestra hasta 500 elementos por lista; al aplicar se procesa el XML completo.
+            </p>
+          )}
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              onClick={aplicarGmp}
+              disabled={
+                aplicandoGmp ||
+                analisisGmp.nuevos_total + analisisGmp.modificados_total === 0
+              }
+              className="border border-ok/50 bg-ok/10 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-ok transition-colors hover:bg-ok/20 disabled:opacity-50"
+            >
+              {aplicandoGmp
+                ? "aplicando…"
+                : `aplicar cambios (${analisisGmp.nuevos_total + analisisGmp.modificados_total})`}
+            </button>
+            <button
+              onClick={cerrarGmp}
+              disabled={aplicandoGmp}
+              className="border border-edge bg-panel px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] text-mut transition-colors hover:text-fg disabled:opacity-50"
+            >
+              cancelar
+            </button>
+            {analisisGmp.nuevos_total + analisisGmp.modificados_total === 0 && (
+              <span className="text-[10px] text-mut">no hay altas ni modificaciones para aplicar</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {resultadoGmp && (
+        <div className="border border-ok/40 bg-ok/5 p-3 font-mono text-xs">
+          <div className="mb-1 font-mono text-[9px] uppercase tracking-[0.2em] text-dim">
+            importación GmpRed aplicada
+          </div>
+          <div className="flex flex-wrap gap-x-6 gap-y-1">
+            <span className="text-ok">insertadas <span className="text-fg">{resultadoGmp.insertadas}</span></span>
+            <span className="text-acc">actualizadas <span className="text-fg">{resultadoGmp.actualizadas}</span></span>
+            <span className="text-mut">sin cambios <span className="text-fg">{resultadoGmp.sin_cambios}</span></span>
+            <span className="text-mut">solo en Bloodraven (se conservan) <span className="text-fg">{resultadoGmp.solo_en_bloodraven_total}</span></span>
+            {resultadoGmp.invalidos_total > 0 && (
+              <span className="text-crit">inválidos omitidos <span className="text-fg">{resultadoGmp.invalidos_total}</span></span>
+            )}
+          </div>
+          <button
+            onClick={cerrarGmp}
+            className="mt-2 border border-edge bg-panel px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] text-mut transition-colors hover:text-fg"
+          >
+            cerrar
+          </button>
+        </div>
       )}
 
       {resumenImport && (

@@ -11,6 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import EquipoRed
 from app.schemas import ROLES_RED, EquipoRedIn
+from app.workers.catalogo_xml import (
+    MAX_BODY as MAX_BODY_GMPRED,
+    MAX_DETALLE,
+    parsear_catalogo_gmpred,
+    reconciliar_catalogo,
+)
 from app.workers.dude import MAX_BODY, importar_dude
 
 _log = logging.getLogger("app.catalogo")
@@ -264,4 +270,110 @@ async def importar(request: Request, db: AsyncSession = Depends(get_db)) -> dict
         "sin_ip": lote["sin_ip"],
         "ip_invalida": lote["ip_invalida"],
         "por_rol": lote["por_rol"],
+    }
+
+
+@router.post("/importar_gmpred")
+async def importar_gmpred(
+    request: Request,
+    modo: str = "analizar",
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Reconcilia el catálogo local con el XML exportado por GmpRed.
+
+    modo=analizar (por omisión): no escribe en la base; devuelve la vista
+    previa por IP (nuevos, modificados, sin cambios, solo en Bloodraven e
+    inválidos). modo=aplicar: inserta los nuevos y actualiza nombre/rol/notas
+    de los existentes. No elimina ausentes ni toca dispositivos, monitoreo,
+    grupos, reglas, topología o credenciales.
+    """
+    if modo not in {"analizar", "aplicar"}:
+        raise HTTPException(400, f"modo inválido: {modo!r} (analizar | aplicar)")
+
+    data = await request.body()
+    if len(data) > MAX_BODY_GMPRED:
+        raise HTTPException(400, "XML demasiado grande (máx 50 MB)")
+
+    try:
+        lote = await asyncio.get_running_loop().run_in_executor(
+            None, parsear_catalogo_gmpred, data
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    res = await db.execute(select(EquipoRed))
+    existentes: dict[str, EquipoRed] = {}
+    existentes_dict: dict[str, dict[str, Any]] = {}
+    for e in res.scalars().all():
+        existentes[e.ip] = e
+        existentes_dict[e.ip] = {
+            "nombre": e.nombre,
+            "rol": e.rol,
+            "notas": e.notas,
+        }
+
+    recon = reconciliar_catalogo(lote["equipos"], existentes_dict)
+    invalidos = lote["invalidos"]
+    nuevos = recon["nuevos"]
+    modificados = recon["modificados"]
+    solo = recon["solo_en_bloodraven"]
+
+    base: dict[str, Any] = {
+        "modo": modo,
+        "n_xml": lote["n_xml"],
+        "validos": len(lote["equipos"]),
+        "invalidos": invalidos[:MAX_DETALLE],
+        "invalidos_total": len(invalidos),
+        "duplicados": lote["duplicados"],
+    }
+
+    if modo == "analizar":
+        return {
+            **base,
+            "nuevos": nuevos[:MAX_DETALLE],
+            "nuevos_total": len(nuevos),
+            "modificados": modificados[:MAX_DETALLE],
+            "modificados_total": len(modificados),
+            "sin_cambios": recon["sin_cambios"],
+            "solo_en_bloodraven": solo[:MAX_DETALLE],
+            "solo_en_bloodraven_total": len(solo),
+            "truncado": (
+                len(nuevos) > MAX_DETALLE
+                or len(modificados) > MAX_DETALLE
+                or len(solo) > MAX_DETALLE
+                or len(invalidos) > MAX_DETALLE
+            ),
+        }
+
+    insertadas = 0
+    actualizadas = 0
+    for eq in nuevos:
+        db.add(
+            EquipoRed(
+                ip=eq["ip"],
+                nombre=eq["nombre"],
+                rol=eq["rol"],
+                notas=eq["notas"],
+            )
+        )
+        insertadas += 1
+
+    for mod in modificados:
+        e = existentes[mod["ip"]]
+        for campo, cambio in mod["cambios"].items():
+            setattr(e, campo, cambio["nuevo"])
+        actualizadas += 1
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Conflicto al aplicar el catálogo de GmpRed")
+
+    return {
+        **base,
+        "insertadas": insertadas,
+        "actualizadas": actualizadas,
+        "sin_cambios": recon["sin_cambios"],
+        "solo_en_bloodraven_total": len(solo),
     }
