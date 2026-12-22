@@ -291,9 +291,8 @@ def _grupo_out(
 
 @router.get("", response_model=list[GrupoOut])
 async def listar(db: AsyncSession = Depends(get_db)) -> list[GrupoOut]:
-    res = await db.execute(
-        select(Grupo).where(Grupo.activo == True).order_by(Grupo.nombre)  # noqa: E712
-    )
+    # Se listan también los grupos inactivos para poder editarlos o reactivarlos.
+    res = await db.execute(select(Grupo).order_by(Grupo.nombre))
     grupos = res.scalars().all()
     out: list[GrupoOut] = []
     for g in grupos:
@@ -323,7 +322,16 @@ async def crear(
     db.add(g)
     await db.commit()
     await db.refresh(g)
-    return _grupo_out(g)
+    (
+        estado,
+        n_total,
+        _ok,
+        _deg,
+        n_down,
+        _sin_acc,
+        _miembros,
+    ) = await _calcular_estado_grupo(db, g)
+    return _grupo_out(g, n_total, n_down, estado)
 
 
 @router.get("/{grupo_id}", response_model=dict)
@@ -387,7 +395,16 @@ async def actualizar(
         setattr(g, campo, valor)
     await db.commit()
     await db.refresh(g)
-    return _grupo_out(g)
+    (
+        estado,
+        n_total,
+        _ok,
+        _deg,
+        n_down,
+        _sin_acc,
+        _miembros,
+    ) = await _calcular_estado_grupo(db, g)
+    return _grupo_out(g, n_total, n_down, estado)
 
 
 @router.delete("/{grupo_id}", status_code=204)
