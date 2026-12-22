@@ -64,21 +64,34 @@ export default function Grupos({
     inicial: GrupoOut | null;
   }>({ abierto: false, inicial: null });
   const [miembrosSeleccionados, setMiembrosSeleccionados] = useState<string[]>([]);
+  const [miembrosActuales, setMiembrosActuales] = useState<string[]>([]);
+  const [cargandoMiembros, setCargandoMiembros] = useState(false);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
   const [guardando, setGuardando] = useState(false);
   const [tipoForm, setTipoForm] = useState<TipoGrupo>("manual");
+
+  const grupoSelId = grupoSel?.id ?? null;
 
   const cargar = useCallback(async () => {
     try {
       const [g, d] = await Promise.all([api.grupos(), api.dispositivos()]);
       setGrupos(g);
       setDispositivos(d);
+      if (grupoSelId) {
+        const actual = g.find((x) => x.id === grupoSelId);
+        if (actual) setGrupoSel(actual);
+        try {
+          setEstadoGrupo(await api.estadoGrupo(grupoSelId));
+        } catch {
+          /* el grupo pudo eliminarse; el siguiente refresco lo refleja */
+        }
+      }
       setError("");
     } catch (err) {
       setError(String(err));
     }
-  }, []);
+  }, [grupoSelId]);
 
   useEffect(() => {
     cargar();
@@ -90,24 +103,44 @@ export default function Grupos({
     setForm({ abierto: true, inicial });
     setTipoForm(inicial?.tipo ?? "manual");
     setMiembrosSeleccionados([]);
+    setMiembrosActuales([]);
     setError("");
     setAviso("");
     if (inicial) {
+      setCargandoMiembros(true);
       try {
         const eg = await api.estadoGrupo(inicial.id);
+        setEstadoGrupo(eg);
         // solo los miembros manuales van en la selección; los de CIDR son automáticos
-        setMiembrosSeleccionados(
-          (eg.miembros ?? [])
-            .filter((m) => m.origen !== "cidr")
-            .map((m) => m.device_id)
-        );
+        const ids = (eg.miembros ?? [])
+          .filter((m) => m.origen !== "cidr")
+          .map((m) => m.device_id);
+        setMiembrosActuales(ids);
+        setMiembrosSeleccionados(ids);
       } catch {
         setMiembrosSeleccionados([]);
+      } finally {
+        setCargandoMiembros(false);
       }
     }
   };
 
+  const cerrarForm = () => {
+    setForm({ abierto: false, inicial: null });
+    setMiembrosSeleccionados([]);
+    setMiembrosActuales([]);
+    setCargandoMiembros(false);
+  };
+
+  const volverALista = () => {
+    setVista("lista");
+    setGrupoSel(null);
+    setEstadoGrupo(null);
+    cerrarForm();
+  };
+
   const guardar = async (data: GrupoIn) => {
+    if (cargandoMiembros) return;
     setGuardando(true);
     setError("");
     setAviso("");
@@ -124,16 +157,10 @@ export default function Grupos({
       // los grupos LAN dinámica puros no tienen miembros manuales
       const esDinamico = data.tipo === "lan_dinamica";
       // sincronizar miembros manuales seleccionados con el grupo
-      const actuales =
-        form.inicial && !esDinamico
-          ? (estadoGrupo?.miembros ?? [])
-              .filter((m) => m.origen !== "cidr")
-              .map((m) => m.device_id)
-          : [];
-      const quitar =
-        form.inicial && !esDinamico
-          ? actuales.filter((id) => !miembrosSeleccionados.includes(id))
-          : [];
+      const actuales = form.inicial ? miembrosActuales : [];
+      const quitar = form.inicial
+        ? actuales.filter((id) => esDinamico || !miembrosSeleccionados.includes(id))
+        : [];
       const errores: string[] = [];
       const agregados: string[] = [];
       for (const id of quitar) {
@@ -154,7 +181,6 @@ export default function Grupos({
           errores.push(`no se pudo agregar miembro`);
         }
       }
-      await cargar();
       if (grupoSel?.id === grupoId) {
         if (grupoGuardado) setGrupoSel(grupoGuardado);
         try {
@@ -163,10 +189,10 @@ export default function Grupos({
           /* el detalle se actualizará en el siguiente refresco */
         }
       }
-      setForm({ abierto: false, inicial: null });
-      setMiembrosSeleccionados([]);
+      await cargar();
+      cerrarForm();
       if (errores.length > 0) {
-        setError(`Grupo guardado, pero ${errores.length} miembro(s) no se pudieron agregar.`);
+        setError(`Grupo guardado, pero ${errores.length} miembro(s) no se pudieron actualizar.`);
       } else if (esDinamico) {
         setAviso("Grupo guardado. Los miembros se calculan automáticamente según el CIDR.");
       } else if (agregados.length > 0) {
@@ -191,8 +217,10 @@ export default function Grupos({
       return;
     try {
       await api.eliminarGrupo(id);
+      if (grupoSel?.id === id) {
+        volverALista();
+      }
       await cargar();
-      if (grupoSel?.id === id) setVista("lista");
     } catch (err) {
       setError(String(err));
     }
@@ -201,15 +229,19 @@ export default function Grupos({
   const verGrupo = async (id: string) => {
     const g = grupos.find((x) => x.id === id) ?? null;
     setGrupoSel(g);
+    setEstadoGrupo(null);
+    setError("");
+    setAviso("");
+    cerrarForm();
+    setVista("detalle");
     if (g) {
       try {
         const eg = await api.estadoGrupo(id);
         setEstadoGrupo(eg);
-      } catch {
-        /* se muestra igual sin estado agregado */
+      } catch (err) {
+        setError(String(err));
       }
     }
-    setVista("detalle");
   };
 
   const agregarMiembro = async (deviceId: string) => {
@@ -240,8 +272,236 @@ export default function Grupos({
   const noMiembros = dispositivos.filter((d) => !miembrosIds.has(d.id));
 
   const n = grupos.length;
-  const nDown = grupos.filter((g) => g.estado === "down").length;
-  const nDeg = grupos.filter((g) => g.estado === "degradado").length;
+  const nDown = grupos.filter((g) => g.activo && g.estado === "down").length;
+  const nDeg = grupos.filter((g) => g.activo && g.estado === "degradado").length;
+
+  const formulario = form.abierto ? (
+        <div className="mb-4 border border-edge bg-panel p-4 tick">
+          <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-fg">
+            {form.inicial ? "editar grupo" : "nuevo grupo"}
+          </h3>
+          <form
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              const formData = new FormData(ev.currentTarget);
+              const tipo = (formData.get("tipo") as TipoGrupo) || "manual";
+              const cidr = ((formData.get("cidr") as string) || "").trim();
+              if (tipo !== "manual" && !cidr) {
+                setError(
+                  "El CIDR es obligatorio para grupos LAN dinámica o híbridos (ej. 192.168.10.0/24)."
+                );
+                setAviso("");
+                return;
+              }
+              const data: GrupoIn = {
+                nombre: formData.get("nombre") as string,
+                descripcion:
+                  (formData.get("descripcion") as string) || null,
+                tipo,
+                cidr: cidr || null,
+                regla_estado:
+                  (formData.get("regla_estado") as ReglaEstadoGrupo) ||
+                  "cualquiera_down",
+                umbral_pct:
+                  formData.get("umbral_pct") == null ||
+                  formData.get("umbral_pct") === ""
+                  ? null
+                  : Number(formData.get("umbral_pct")),
+                activo: formData.get("activo") === "on",
+              };
+              guardar(data);
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="lg:col-span-2">
+                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+                  nombre
+                </label>
+                <input
+                  name="nombre"
+                  className="inp"
+                  defaultValue={form.inicial?.nombre ?? ""}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+                  descripcion
+                </label>
+                <input
+                  name="descripcion"
+                  className="inp"
+                  defaultValue={form.inicial?.descripcion ?? ""}
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+                  tipo
+                </label>
+                <select
+                  name="tipo"
+                  className="inp"
+                  value={tipoForm}
+                  onChange={(e) => setTipoForm(e.target.value as TipoGrupo)}
+                >
+                  {TIPOS_GRUPO.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="lg:col-span-2">
+                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+                  cidr (ej. 192.168.10.0/24)
+                </label>
+                <input
+                  name="cidr"
+                  className="inp"
+                  placeholder="192.168.10.0/24"
+                  defaultValue={form.inicial?.cidr ?? ""}
+                  required={tipoForm !== "manual"}
+                />
+                <p className="mt-1 font-mono text-[9px] text-mut">
+                  {tipoForm === "manual"
+                    ? "opcional en grupos manuales"
+                    : "obligatorio: los dispositivos con IP dentro de este rango se agregan automáticamente"}
+                </p>
+              </div>
+              <div>
+                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+                  regla de estado
+                </label>
+                <select name="regla_estado" className="inp">
+                  {REGLAS_ESTADO.map((r) => (
+                    <option
+                      key={r.value}
+                      value={r.value}
+                      selected={form.inicial?.regla_estado === r.value}
+                    >
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
+                  umbral %
+                </label>
+                <input
+                  name="umbral_pct"
+                  type="number"
+                  min="1"
+                  max="100"
+                  className="inp"
+                  defaultValue={
+                    form.inicial?.umbral_pct != null
+                      ? String(form.inicial.umbral_pct)
+                      : ""
+                  }
+                />
+                <p className="mt-1 font-mono text-[9px] text-mut">
+                  solo regla porcentaje
+                </p>
+              </div>
+              <div className="lg:col-span-2 flex items-end gap-2">
+                <label className="flex items-center gap-2 cursor-pointer text-[10px] text-mut">
+                  <input
+                    name="activo"
+                    type="checkbox"
+                    defaultChecked={form.inicial?.activo ?? true}
+                    className="rounded accent-acc"
+                  />
+                  grupo activo
+                </label>
+              </div>
+            </div>
+            <div className="mt-6 border border-edge bg-panel p-4 tick">
+              <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-fg">
+                dispositivos monitoreados
+              </h3>
+              {tipoForm === "lan_dinamica" ? (
+                <p className="font-mono text-[10px] text-mut">
+                  los miembros se calculan automáticamente: se incluirán todos los
+                  dispositivos monitoreados cuya IP esté dentro del CIDR indicado.
+                </p>
+              ) : (
+                <>
+                  <p className="mb-3 font-mono text-[10px] text-mut">
+                    {tipoForm === "hibrido"
+                      ? "marca miembros manuales adicionales (los que caen dentro del CIDR se agregan solos)"
+                      : "marca los que pertenecen a este grupo"}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {dispositivos.map((d) => {
+                      const sel = miembrosSeleccionados.includes(d.id);
+                      return (
+                        <label
+                          key={d.id}
+                          className={`flex items-center gap-2 border rounded p-2 cursor-pointer transition-colors ${
+                            sel
+                              ? "border-blood bg-blood/10"
+                              : "border-edge/50 hover:bg-panel2/50"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={sel}
+                            onChange={() => {
+                              setMiembrosSeleccionados((prev) =>
+                                prev.includes(d.id)
+                                  ? prev.filter((i) => i !== d.id)
+                                  : [...prev, d.id]
+                              );
+                            }}
+                            className="rounded accent-acc"
+                          />
+                          {sel && (
+                            <span className="text-[10px] text-blood font-bold">✓</span>
+                          )}
+                          <span className="font-mono text-[10px] text-fg truncate">
+                            {d.nombre}
+                          </span>
+                          <span className="ml-auto text-[9px] text-mut truncate max-w-[14rem]">
+                            {d.host}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {dispositivos.length === 0 && (
+                    <p className="mt-2 font-mono text-[10px] text-mut">
+                      sin dispositivos monitoreados
+                    </p>
+                  )}
+                  {dispositivos.length > 0 && (
+                    <p className="mt-2 font-mono text-[10px] text-mut">
+                      {miembrosSeleccionados.length} de {dispositivos.length} seleccionado(s)
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={cerrarForm}
+                disabled={guardando || cargandoMiembros}
+                className={`border border-edge bg-panel px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-mut transition-colors hover:bg-panel2 ${guardando || cargandoMiembros ? "opacity-50 cursor-not-allowed" : ""}`}
+              >
+                cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={guardando || cargandoMiembros}
+                className={`border border-blood bg-blood px-4 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-fg transition-colors hover:bg-blood/90 active:bg-blood/70 ${guardando || cargandoMiembros ? "opacity-50 cursor-not-allowed" : ""}`}
+              >
+                {guardando ? "guardando…" : cargandoMiembros ? "cargando…" : "guardar"}
+              </button>
+            </div>
+          </form>
+        </div>
+  ) : null;
 
   if (vista === "detalle" && grupoSel) {
     const eg = estadoGrupo;
@@ -249,7 +509,7 @@ export default function Grupos({
       <div className="mb-6 border-b border-edge pb-3">
         <div className="flex items-center justify-between gap-3 mb-3">
           <button
-            onClick={() => setVista("lista")}
+            onClick={volverALista}
             className="font-mono text-[10px] uppercase tracking-[0.2em] text-mut transition-colors hover:text-fg"
           >
             ← grupos
@@ -273,6 +533,8 @@ export default function Grupos({
           </div>
         </div>
 
+        {formulario}
+
         {error && (
           <p className="mb-3 tick border border-crit/40 bg-crit/10 p-3 font-mono text-xs text-crit">
             ▲ {error}
@@ -290,7 +552,14 @@ export default function Grupos({
             <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-dim">
               nombre
             </span>
-            <h1 className="mt-0.5 font-mono text-lg text-fg">{grupoSel.nombre}</h1>
+            <h1 className="mt-0.5 font-mono text-lg text-fg">
+              {grupoSel.nombre}
+              {!grupoSel.activo && (
+                <span className="ml-2 border border-mut/40 px-1.5 py-0.5 align-middle font-mono text-[9px] uppercase tracking-[0.15em] text-mut">
+                  inactivo
+                </span>
+              )}
+            </h1>
             {grupoSel.descripcion && (
               <p className="mt-1 font-mono text-xs text-mut">{grupoSel.descripcion}</p>
             )}
@@ -533,233 +802,7 @@ export default function Grupos({
         <span>degradados <span className="text-warn">{nDeg}</span></span>
       </div>
 
-      {form.abierto && (
-        <div className="mb-4 border border-edge bg-panel p-4 tick">
-          <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-fg">
-            {form.inicial ? "editar grupo" : "nuevo grupo"}
-          </h3>
-          <form
-            onSubmit={(ev) => {
-              ev.preventDefault();
-              const formData = new FormData(ev.currentTarget);
-              const tipo = (formData.get("tipo") as TipoGrupo) || "manual";
-              const cidr = ((formData.get("cidr") as string) || "").trim();
-              if (tipo !== "manual" && !cidr) {
-                setError(
-                  "El CIDR es obligatorio para grupos LAN dinámica o híbridos (ej. 192.168.10.0/24)."
-                );
-                setAviso("");
-                return;
-              }
-              const data: GrupoIn = {
-                nombre: formData.get("nombre") as string,
-                descripcion:
-                  (formData.get("descripcion") as string) || null,
-                tipo,
-                cidr: cidr || null,
-                regla_estado:
-                  (formData.get("regla_estado") as ReglaEstadoGrupo) ||
-                  "cualquiera_down",
-                umbral_pct:
-                  formData.get("umbral_pct") == null ||
-                  formData.get("umbral_pct") === ""
-                  ? null
-                  : Number(formData.get("umbral_pct")),
-                activo: formData.get("activo") === "on",
-              };
-              guardar(data);
-            }}
-          >
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <div className="lg:col-span-2">
-                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-                  nombre
-                </label>
-                <input
-                  name="nombre"
-                  className="inp"
-                  defaultValue={form.inicial?.nombre ?? ""}
-                  required
-                />
-              </div>
-              <div>
-                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-                  descripcion
-                </label>
-                <input
-                  name="descripcion"
-                  className="inp"
-                  defaultValue={form.inicial?.descripcion ?? ""}
-                />
-              </div>
-              <div>
-                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-                  tipo
-                </label>
-                <select
-                  name="tipo"
-                  className="inp"
-                  value={tipoForm}
-                  onChange={(e) => setTipoForm(e.target.value as TipoGrupo)}
-                >
-                  {TIPOS_GRUPO.map((t) => (
-                    <option key={t.value} value={t.value}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="lg:col-span-2">
-                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-                  cidr (ej. 192.168.10.0/24)
-                </label>
-                <input
-                  name="cidr"
-                  className="inp"
-                  placeholder="192.168.10.0/24"
-                  defaultValue={form.inicial?.cidr ?? ""}
-                  required={tipoForm !== "manual"}
-                />
-                <p className="mt-1 font-mono text-[9px] text-mut">
-                  {tipoForm === "manual"
-                    ? "opcional en grupos manuales"
-                    : "obligatorio: los dispositivos con IP dentro de este rango se agregan automáticamente"}
-                </p>
-              </div>
-              <div>
-                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-                  regla de estado
-                </label>
-                <select name="regla_estado" className="inp">
-                  {REGLAS_ESTADO.map((r) => (
-                    <option
-                      key={r.value}
-                      value={r.value}
-                      selected={form.inicial?.regla_estado === r.value}
-                    >
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-dim">
-                  umbral %
-                </label>
-                <input
-                  name="umbral_pct"
-                  type="number"
-                  min="1"
-                  max="100"
-                  className="inp"
-                  defaultValue={
-                    form.inicial?.umbral_pct != null
-                      ? String(form.inicial.umbral_pct)
-                      : ""
-                  }
-                />
-                <p className="mt-1 font-mono text-[9px] text-mut">
-                  solo regla porcentaje
-                </p>
-              </div>
-              <div className="lg:col-span-2 flex items-end gap-2">
-                <label className="flex items-center gap-2 cursor-pointer text-[10px] text-mut">
-                  <input
-                    name="activo"
-                    type="checkbox"
-                    defaultChecked={form.inicial?.activo ?? true}
-                    className="rounded accent-acc"
-                  />
-                  grupo activo
-                </label>
-              </div>
-            </div>
-            <div className="mt-6 border border-edge bg-panel p-4 tick">
-              <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-fg">
-                dispositivos monitoreados
-              </h3>
-              {tipoForm === "lan_dinamica" ? (
-                <p className="font-mono text-[10px] text-mut">
-                  los miembros se calculan automáticamente: se incluirán todos los
-                  dispositivos monitoreados cuya IP esté dentro del CIDR indicado.
-                </p>
-              ) : (
-                <>
-                  <p className="mb-3 font-mono text-[10px] text-mut">
-                    {tipoForm === "hibrido"
-                      ? "marca miembros manuales adicionales (los que caen dentro del CIDR se agregan solos)"
-                      : "marca los que pertenecen a este grupo"}
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                    {dispositivos.map((d) => {
-                      const sel = miembrosSeleccionados.includes(d.id);
-                      return (
-                        <label
-                          key={d.id}
-                          className={`flex items-center gap-2 border rounded p-2 cursor-pointer transition-colors ${
-                            sel
-                              ? "border-blood bg-blood/10"
-                              : "border-edge/50 hover:bg-panel2/50"
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={sel}
-                            onChange={() => {
-                              setMiembrosSeleccionados((prev) =>
-                                prev.includes(d.id)
-                                  ? prev.filter((i) => i !== d.id)
-                                  : [...prev, d.id]
-                              );
-                            }}
-                            className="rounded accent-acc"
-                          />
-                          {sel && (
-                            <span className="text-[10px] text-blood font-bold">✓</span>
-                          )}
-                          <span className="font-mono text-[10px] text-fg truncate">
-                            {d.nombre}
-                          </span>
-                          <span className="ml-auto text-[9px] text-mut truncate max-w-[14rem]">
-                            {d.host}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                  {dispositivos.length === 0 && (
-                    <p className="mt-2 font-mono text-[10px] text-mut">
-                      sin dispositivos monitoreados
-                    </p>
-                  )}
-                  {dispositivos.length > 0 && (
-                    <p className="mt-2 font-mono text-[10px] text-mut">
-                      {miembrosSeleccionados.length} de {dispositivos.length} seleccionado(s)
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setForm({ abierto: false, inicial: null })}
-                disabled={guardando}
-                className={`border border-edge bg-panel px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-mut transition-colors hover:bg-panel2 ${guardando ? "opacity-50 cursor-not-allowed" : ""}`}
-              >
-                cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={guardando}
-                className={`border border-blood bg-blood px-4 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-fg transition-colors hover:bg-blood/90 active:bg-blood/70 ${guardando ? "opacity-50 cursor-not-allowed" : ""}`}
-              >
-                {guardando ? "guardando…" : "guardar"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {formulario}
 
       {grupos.length === 0 && (
         <div className="mt-4 border border-dashed border-edgehi p-8 text-center">
@@ -778,7 +821,7 @@ export default function Grupos({
             <button
               key={g.id}
               onClick={() => verGrupo(g.id)}
-              className={`grid w-full grid-cols-[1fr_8rem_9rem_10rem] items-center gap-x-4 border-b border-edge bg-panel px-4 py-3 text-left transition-colors hover:bg-panel2/40`}
+              className={`grid w-full grid-cols-[1fr_8rem_10rem] items-center gap-x-4 border-b border-edge bg-panel px-4 py-3 text-left transition-colors hover:bg-panel2/40`}
             >
               <div className="min-w-0">
                 <span className="font-mono text-xs font-semibold text-fg truncate block">
@@ -790,6 +833,9 @@ export default function Grupos({
                   </span>
                 )}
                 <span className="font-mono text-[9px] text-mut mt-0.5 block">
+                  {!g.activo && (
+                    <span className="mr-1.5 text-warn uppercase tracking-[0.1em]">inactivo ·</span>
+                  )}
                   {TIPOS_GRUPO.find((t) => t.value === g.tipo)?.label} ·
                   {REGLAS_ESTADO.find((r) => r.value === g.regla_estado)?.label}
                 </span>
